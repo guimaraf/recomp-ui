@@ -946,6 +946,8 @@ enum {
  * All strings are copied into fixed buffers so provider implementations may
  * rebuild their catalogs after any mutation without dangling UI pointers. */
 #define RECOMP_LAUNCHER_MOD_ID_MAX 96
+/* Feature descriptions are multi-paragraph; a longer text is cut without notice. */
+#define RECOMP_LAUNCHER_MOD_FEATURE_DESCRIPTION_MAX 2048
 #define RECOMP_LAUNCHER_MOD_VALUE_MAX 128
 #define RECOMP_LAUNCHER_MOD_AUTHOR_LINK_MAX 8
 #define RECOMP_LAUNCHER_MOD_PATH_MAX 1024
@@ -1005,7 +1007,7 @@ typedef struct RecompLauncherCModFeature {
     char author[96];
     RecompLauncherCModAuthorLink author_links[RECOMP_LAUNCHER_MOD_AUTHOR_LINK_MAX];
     int  author_link_count;
-    char description[512];
+    char description[RECOMP_LAUNCHER_MOD_FEATURE_DESCRIPTION_MAX];
     char source_name[128];
     char source_url[256];
     char group[96];
