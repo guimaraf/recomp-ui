@@ -947,7 +947,7 @@ enum {
  * rebuild their catalogs after any mutation without dangling UI pointers. */
 #define RECOMP_LAUNCHER_MOD_ID_MAX 96
 /* Feature descriptions are multi-paragraph; a longer text is cut without notice. */
-#define RECOMP_LAUNCHER_MOD_FEATURE_DESCRIPTION_MAX 2048
+#define RECOMP_LAUNCHER_MOD_FEATURE_DESCRIPTION_MAX 8192
 #define RECOMP_LAUNCHER_MOD_VALUE_MAX 128
 #define RECOMP_LAUNCHER_MOD_AUTHOR_LINK_MAX 8
 #define RECOMP_LAUNCHER_MOD_PATH_MAX 1024
