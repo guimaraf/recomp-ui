@@ -549,6 +549,19 @@ typedef struct {
     bool      pgo_confirm_open;      // SYSTEM → VIDEO → Optimize FMV confirm
     bool      fmv_timing_confirm_open; // SYSTEM → VIDEO → Apply FMV Timing confirm
     bool      setup_wizard_open;     // first-run BIOS/ROM setup (blocking)
+    /* Installed discs (GameInfo.disc_install_*); count 0 hides the feature. */
+    int       num_disc_installs;
+    int     (*disc_install_get_cb)(int index, RecompLauncherCDiscInstall* out);
+    int     (*disc_install_run_cb)(int index, const char* source_path,
+                                   char* out_path, size_t out_cap,
+                                   char* err_msg, size_t err_cap,
+                                   RecompLauncherCPrepareProgressFn on_progress,
+                                   void* progress_ctx);
+    RecompLauncherCDiscInstall disc_installs[RECOMP_LAUNCHER_MAX_DISC_INSTALLS];
+    char      disc_install_source[RECOMP_LAUNCHER_MAX_DISC_INSTALLS][1024];
+    char      disc_install_error[RECOMP_LAUNCHER_MAX_DISC_INSTALLS][256];
+    bool      disc_install_queued[RECOMP_LAUNCHER_MAX_DISC_INSTALLS];
+    bool      disc_install_open;     // the "Install game files" window
     int       setup_page;            // 0 = toolchain, 1 = BIOS/ROM/generate
     bool      setup_tc_auto;         // download portable toolchain (default true)
     bool      setup_tc_ready;        // toolchain resolved / installed
@@ -1227,6 +1240,13 @@ void launcher_model_skip_toolchain_update(LauncherModel* m);
 // Poll prepare/rebuild/toolchain job; call once per frame while setup_preparing.
 void launcher_model_poll_prepare_disc(LauncherModel* m);
 void launcher_model_poll_disc_verify(LauncherModel* m);
+// Installed discs. refresh re-reads every row; start installs, one after the
+// other, every disc that has an image selected and is not installed yet.
+void launcher_model_refresh_disc_installs(LauncherModel* m);
+bool launcher_model_disc_installs_ready(const LauncherModel* m);
+bool launcher_model_can_start_disc_installs(const LauncherModel* m);
+void launcher_model_set_disc_install_source(LauncherModel* m, int index, const char* path);
+void launcher_model_start_disc_installs(LauncherModel* m);
 // Dismiss the wizard once can_finish_setup is true (keeps dashboard).
 void launcher_model_finish_setup(LauncherModel* m);
 

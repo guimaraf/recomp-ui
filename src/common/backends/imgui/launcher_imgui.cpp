@@ -2187,6 +2187,30 @@ void draw_verdict_block(LauncherModel* m, const LauncherTheme& th, float availw)
     }
 }
 
+static const char* elide_left(const char* s, float max_w, char* out, size_t cap);  // fwd (defined below)
+
+/* Installed discs on the dashboard: one line each, and the window that manages
+ * them. Takes the place of the disc picker, which has nothing left to pick. */
+static void draw_disc_install_summary(LauncherModel* m, const LauncherTheme& th, float availw) {
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        const RecompLauncherCDiscInstall& d = m->disc_installs[i];
+        const bool ok = d.state == RECOMP_DISC_INSTALLED;
+        const bool alert = !ok && (d.required || d.wanted || d.state == RECOMP_DISC_DAMAGED);
+        const char* state = ui_text(ok ? "Installed" :
+            d.state == RECOMP_DISC_DAMAGED ? "Install again" : "Not installed");
+        const float x0 = ImGui::GetCursorPosX();
+        const float sw = ImGui::CalcTextSize(state).x;
+        char name[128];
+        elide_left(d.name, availw - sw - px(12), name, sizeof(name));
+        ImGui::TextColored(col(th.text_muted), "%s", name);
+        ImGui::SameLine(x0 + availw - sw);
+        ImGui::TextColored(col(ok ? th.good : alert ? th.warn : th.text_muted), "%s", state);
+    }
+    ImGui::Dummy(ImVec2(0, px(8)));
+    if (ImGui::Button(ui_text("Game files"), ImVec2(availw, px(34))))
+        m->disc_install_open = true;
+}
+
 void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = false) {
     if (!begin_panel("game", 0, fill_h)) { end_panel(); return; }
     // No "GAME" eyebrow: the box art itself tells the user this is the game.
@@ -2205,12 +2229,15 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
         // + Change ROM, plus the SAVES block when this game has battery SRAM.
         float reserve = px(198.0f);
         if (disc_verdict) reserve += px(120.0f);          // taller: icon+headline + tracks row
+        if (m->num_disc_installs)                         // one line per disc instead of File
+            reserve += px(26.0f) * (float)m->num_disc_installs;
         // Disc Selection label + combo + spacing, for a multi-image title.
         if (launcher_model_disc_count(m) > 1) reserve += px(62.0f);
         if (m->saves_supported) reserve += px(96.0f);    // compact SAVES row below Change ROM
         if (m->password_save_path || m->password_sram_path)
             reserve += px(96.0f);                      // password-save row (same footprint)
-        if (m->bios_name && launcher_model_bios_missing(m)) reserve += px(110.0f);  // "required" notice
+        if (m->bios_name && !m->num_disc_installs && launcher_model_bios_missing(m))
+            reserve += px(110.0f);  // "required" notice
         if (m->msu1_patch_available) reserve += px(198.0f);  // MSU-1 patch-available sub-block
                                                               // (title + up-to-3-line wrapped note + 2 stacked buttons)
         if (builtin_file_picker_should_be_offered()) reserve += px(84.0f);
@@ -2258,10 +2285,12 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
         // beside it, which reads as a bug.
         if (!disc_verdict && m->region[0])
             kv_row("Region", m->region, th, false, false);
-        kv_row("File",   m->rom_file, th, false, false);
+        if (!m->num_disc_installs)
+            kv_row("File",   m->rom_file, th, false, false);
         ImGui::EndTable();
     }
-    ImGui::Dummy(ImVec2(0, px(12)));
+    ImGui::Dummy(ImVec2(0, px(m->num_disc_installs ? 2 : 12)));
+    if (m->num_disc_installs) draw_disc_install_summary(m, th, availw);
     // "Browse For Disc 2", not "Change Disc": on a multi-disc set the button
     // does not swap which disc the game is on — the Disc Selection dropdown
     // above does that — it re-points the SELECTED disc at a file on this
@@ -2281,7 +2310,7 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
                  ui_text("Browse For"), ui_text(noun));
     if (m->import_sbi_cb)
         std::strncat(change_label, " / SBI", sizeof(change_label) - std::strlen(change_label) - 1);
-    if (ImGui::Button(change_label, ImVec2(availw, px(34)))) {
+    if (!m->num_disc_installs && ImGui::Button(change_label, ImVec2(availw, px(34)))) {
         // Native file dialog filter comes from the active console's
         // SystemProfile.rom_filter — never a hardcoded per-system set. Every
         // shipped profile supplies one; the fallback is console-NEUTRAL (all
@@ -2305,7 +2334,7 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
     // No desktop file-picker service, or the one this host has just failed:
     // say so and give the in-app browser its own control, rather than leaving
     // the player with a Browse button whose backend cannot run.
-    if (builtin_file_picker_should_be_offered()) {
+    if (!m->num_disc_installs && builtin_file_picker_should_be_offered()) {
         ImGui::TextColored(col(th.text_muted), "%s",
                            g_native_picker_failed
                                ? "The desktop file picker could not run."
@@ -2336,7 +2365,8 @@ void draw_game_panel(LauncherModel* m, const LauncherTheme& th, bool fill_h = fa
     // say so where the player is looking and point at Settings, which owns the
     // picker (the SYSTEM card). PLAY stays disabled until a pick verifies
     // (launcher_model_can_launch).
-    if (m->bios_name && launcher_model_bios_missing(m)) {
+    // With installs the BIOS is one of the rows above.
+    if (m->bios_name && !m->num_disc_installs && launcher_model_bios_missing(m)) {
         ImGui::Dummy(ImVec2(0, px(10)));
         char head[192];
         snprintf(head, sizeof(head), "%s %s", m->bios_name, ui_text("required"));
@@ -4707,7 +4737,10 @@ void panel_input_draw(LauncherModel* m, const LauncherTheme* th) {
 // profile lists "system" (PSX, GBA) AND only shown for a game instance that
 // needs one (has_bios) — composition + availability, both layers, matching
 // the architecture.
-int avail_system(const LauncherModel* m) { return launcher_model_bios_applies(m); }
+/* An installed BIOS is managed with the other game files, not here. */
+int avail_system(const LauncherModel* m) {
+    return launcher_model_bios_applies(m) && !(m->num_disc_installs && m->bios_name);
+}
 
 // SYSTEM card for a host-named required system file (GameInfo.bios_name, e.g.
 // the Famicom Disk System BIOS): the file in use (the player's pick, or what
@@ -12359,6 +12392,15 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
                             if (ImGui::IsItemHovered())
                                 ImGui::SetTooltip("%s", resource.path);
                         }
+                        /* An installed disc is managed on the main page. */
+                        if (std::strcmp(resource.format, "installed") == 0) {
+                            if (!resource.verified && m->num_disc_installs &&
+                                ImGui::Button(ui_text("Game files")))
+                                m->disc_install_open = true;
+                            ImGui::PopID();
+                            ImGui::Spacing();
+                            continue;
+                        }
                         const bool directory_resource =
                             mod_resource_is_directory(resource);
                         if (ImGui::Button(
@@ -12836,12 +12878,15 @@ void draw_footer(LauncherModel* m, const LauncherTheme& th, float footer_h) {
     ImGui::SetCursorScreenPos(ImVec2(play_x, cta_y));
     const bool can_play = launcher_model_can_launch(m);
     const bool bios_block = launcher_model_bios_blocks_play(m);
-    const bool play_enabled = can_play || bios_block;
+    const bool disc_block = !launcher_model_disc_installs_ready(m) && !m->setup_preparing;
+    const bool play_enabled = can_play || bios_block || disc_block;
     if (neon_cta("##play", ui_text(m->in_session ? "RESUME" : "PLAY"),
                  ImVec2(play_w, play_h), play_enabled)) {
         /* Prefer mismatch prompt over launch even if can_play races true. */
         if (bios_block)
             launcher_model_bios_play_prompt(m);
+        else if (disc_block)
+            m->disc_install_open = true;
         else if (!launcher_model_prepare_rom_patch(m)) {
             /* The effective image could not be prepared. Send the user to
              * the page that owns the patch selection instead of launching
@@ -13803,6 +13848,101 @@ void draw_setup_wizard_modal(LauncherModel* m, const LauncherTheme& th) {
 }
 
 
+/* Install game files: pick the BIOS and each disc once; the host copies them. */
+static void draw_disc_install_modal(LauncherModel* m, const LauncherTheme& th) {
+    if (!m->num_disc_installs) return;
+    launcher_model_poll_prepare_disc(m);
+    /* The built-in file browser is a window of its own; step aside for it. */
+    if (!m->disc_install_open || m->setup_wizard_open || g_picker.active) return;
+    if (m->setup_preparing) {
+        /* The wizard window already draws the progress when it is available. */
+        if (!m->setup_wizard_supported) draw_setup_progress_modal(m, th);
+        return;
+    }
+    const char* title = "Install game files";
+    ImGui::OpenPopup(title);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(px(620.0f), 0), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal(title, nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove))
+        return;
+    const float wrap_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    ImGui::PushTextWrapPos(wrap_x);
+    ImGui::TextColored(col(th.text_muted), "%s", ui_text(
+        "Select each file once. Everything is copied next to the game and read from "
+        "there from now on. Your original files are not changed."));
+    ImGui::PopTextWrapPos();
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        const RecompLauncherCDiscInstall& d = m->disc_installs[i];
+        const bool ok = d.state == RECOMP_DISC_INSTALLED;
+        ImGui::PushID(i);
+        ImGui::Dummy(ImVec2(0, px(10)));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0, px(6)));
+        ImGui::TextUnformatted(d.name);
+        ImGui::SameLine();
+        ImGui::TextColored(col(ok ? th.good : d.required || d.state == RECOMP_DISC_DAMAGED
+                                            ? th.warn : th.text_muted), "%s",
+                           ui_text(ok ? "Installed" : d.state == RECOMP_DISC_DAMAGED
+                                          ? "Install again" : d.required ? "Required" : "Optional"));
+        ImGui::PushTextWrapPos(wrap_x);
+        if (d.note[0]) ImGui::TextColored(col(th.text_muted), "%s", ui_text(d.note));
+        if (d.state == RECOMP_DISC_DAMAGED && d.detail[0])
+            ImGui::TextColored(col(th.warn), "%s", d.detail);
+        ImGui::PopTextWrapPos();
+        if (!ok) {
+            const float bw = px(140);
+            const float room = ImGui::GetContentRegionAvail().x - bw - px(12);
+            char shown[320];
+            elide_left(m->disc_install_source[i][0] ? m->disc_install_source[i]
+                                                    : ui_text("No file selected"),
+                       room, shown, sizeof(shown));
+            const float x0 = ImGui::GetCursorPosX();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(col(m->disc_install_source[i][0] ? th.text : th.text_muted),
+                               "%s", shown);
+            ImGui::SameLine(x0 + room + px(12));
+            if (ImGui::Button(ui_text("Select file"), ImVec2(bw, px(32)))) {
+                const RomFilterSpec filter =
+                    active_rom_filter(m, (const SystemProfile*)m->profile);
+                char ask[128];
+                snprintf(ask, sizeof(ask), d.bios ? "Select the %s" : "Select the %s disc", d.name);
+                PickRequest req = rom_pick_request(m, ask, filter.patterns,
+                                                   filter.pattern_count, filter.desc, false);
+                if (d.bios) {
+                    req.patterns = {"*.bin", "*.rom"};
+                    req.description = "BIOS image (.bin .rom)";
+                }
+                if (m->disc_install_source[i][0]) req.start_path = m->disc_install_source[i];
+                req.on_pick = [m, i](const char* path) {
+                    if (path) launcher_model_set_disc_install_source(m, i, path);
+                };
+                ui_pick(m, std::move(req));
+            }
+        }
+        if (m->disc_install_error[i][0]) {
+            ImGui::PushTextWrapPos(wrap_x);
+            ImGui::TextColored(col(th.warn), "%s", m->disc_install_error[i]);
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, px(14)));
+    const bool can_install = launcher_model_can_start_disc_installs(m);
+    if (!can_install) ImGui::BeginDisabled();
+    if (ImGui::Button(ui_text("Install"), ImVec2(px(140), px(34))))
+        launcher_model_start_disc_installs(m);
+    if (can_install) ImGui::SetItemDefaultFocus();
+    else ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(ui_text(launcher_model_disc_installs_ready(m) ? "Continue" : "Close"),
+                      ImVec2(px(120), px(34))))
+        m->disc_install_open = false;
+    if (!m->disc_install_open || m->setup_preparing) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static const char* generate_disabled_reason(const LauncherModel* m) {
     if (!m) return "Generate is unavailable.";
     const bool has_prep =
@@ -14260,6 +14400,7 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
         return;
     }
     draw_setup_wizard_modal(m, th);
+    draw_disc_install_modal(m, th);
     draw_bios_confirm_modal(m, th);
     draw_bios_play_modal(m, th);
     draw_pgo_confirm_modal(m, th);

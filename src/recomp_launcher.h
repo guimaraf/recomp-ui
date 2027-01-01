@@ -1650,6 +1650,21 @@ typedef struct RecompLauncherCBiosVerify {
 typedef void (*RecompLauncherCPrepareProgressFn)(void* ctx, float pct,
                                                  const char* message);
 
+/* One disc, or the BIOS, the player installs (RecompLauncherCGameInfo.disc_install_get). */
+#define RECOMP_LAUNCHER_MAX_DISC_INSTALLS 4
+enum { RECOMP_DISC_MISSING = 0, RECOMP_DISC_INSTALLED = 1, RECOMP_DISC_DAMAGED = 2 };
+typedef struct RecompLauncherCDiscInstall {
+    char name[96];
+    char note[256];      /* what it is for, in a sentence; may be empty */
+    char source[1024];   /* suggested image, e.g. the one used before; may be empty */
+    char detail[256];    /* why the state is DAMAGED */
+    int  state;          /* RECOMP_DISC_* */
+    int  required;       /* Play is blocked until installed */
+    int  boot;           /* the disc the game itself runs from */
+    int  wanted;         /* an enabled mod uses it */
+    int  bios;           /* the console BIOS, a single file, not a disc */
+} RecompLauncherCDiscInstall;
+
 typedef struct RecompLauncherCMemcard {
     int           valid;          // 128 KB + "MC" magic present
     int           used_blocks;    // 0..15
@@ -2392,7 +2407,26 @@ typedef struct RecompLauncherCGameInfo {
      * independent. NULL hides the offline editor on unrelated hosts. */
     int (*save_offline_player_names)(const char* left, const char* right,
                                      char* error, size_t error_cap);
+
+    /* ---- Installed discs ---------------------------------------------------
+     * A host that runs from discs copied into folders fills these. The launcher
+     * then shows the installation instead of a disc picker: each image is
+     * selected once, disc_install_run copies it on a worker thread, and Play
+     * waits for every required disc. disc_install_get fills one row and must be
+     * quick (called on the UI thread after each change). disc_install_run
+     * returns 1 and writes the path to mount into out_path; on failure it
+     * returns 0 with a sentence for the player. Zero hides everything.
+     * Appended for ABI stability. */
+    int num_disc_installs;
+    int (*disc_install_get)(int index, RecompLauncherCDiscInstall* out);
+    int (*disc_install_run)(int index, const char* source_path,
+                            char* out_path, size_t out_cap,
+                            char* err_msg, size_t err_cap,
+                            RecompLauncherCPrepareProgressFn on_progress,
+                            void* progress_ctx);
 } RecompLauncherCGameInfo;
+
+#define RECOMP_LAUNCHER_HAS_DISC_INSTALL 1
 
 /* RecompLauncherCGameInfo carries texture_filter_labels / _values. */
 #define RECOMP_LAUNCHER_HAS_TEXTURE_FILTER_CATALOG 1

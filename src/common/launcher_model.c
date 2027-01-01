@@ -449,6 +449,12 @@ void launcher_model_init(LauncherModel* m,
         m->num_languages        = game->num_languages;
         m->disc_verify_cb       = game->disc_verify;      // real disc verdict (PSX), or NULL
         m->import_sbi_cb        = game->import_sbi;
+        if (game->disc_install_get && game->disc_install_run && game->num_disc_installs > 0) {
+            m->num_disc_installs = game->num_disc_installs < RECOMP_LAUNCHER_MAX_DISC_INSTALLS
+                                       ? game->num_disc_installs : RECOMP_LAUNCHER_MAX_DISC_INSTALLS;
+            m->disc_install_get_cb = game->disc_install_get;
+            m->disc_install_run_cb = game->disc_install_run;
+        }
         m->memcard_inspect_cb   = game->memcard_inspect;  // real memcard summary (PSX), or NULL
         m->bios_verify_cb       = game->bios_verify;
         m->persist_setup_cb     = game->persist_setup;
@@ -1024,13 +1030,23 @@ void launcher_model_init(LauncherModel* m,
      * Host can force it, or we open when ROM/BIOS is missing. A selected BIOS
      * that merely needs Generate & rebuild (needs_regen) is handled by the
      * Switch-BIOS / PLAY prompts — not the full wizard. */
-    if (m->setup_wizard_supported) {
+    /* A title that installs its files has its own window for them. */
+    if (m->setup_wizard_supported && !m->num_disc_installs) {
         const int force = game && game->needs_setup;
         const int missing_rom = !m->rom_present || strcmp(m->rom_size, "--") == 0;
         const int missing_bios = m->has_bios && !m->setup_bios_ok &&
                                  !m->setup_bios_needs_regen;
         if (force || missing_rom || missing_bios)
             m->setup_wizard_open = true;
+    }
+
+    /* Ask once per launcher session: a required disc is not installed, or an
+     * enabled mod wants an optional one. The wizard, when open, goes first. */
+    launcher_model_refresh_disc_installs(m);
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        const RecompLauncherCDiscInstall* d = &m->disc_installs[i];
+        if (d->state != RECOMP_DISC_INSTALLED && (d->required || d->wanted))
+            m->disc_install_open = true;
     }
 
     /* Probe toolchain readiness even when the wizard is closed — BIOS switch
@@ -3093,11 +3109,13 @@ bool launcher_model_can_launch(const LauncherModel* m) {
     }
     if (m->has_bios && !m->setup_bios_ok) return false;
     if (m->setup_preparing) return false;
+    if (!launcher_model_disc_installs_ready(m)) return false;
     return true;
 }
 
 bool launcher_model_netplay_disc_ok(const LauncherModel* m) {
     if (!m || !m->netplay_supported) return false;
+    if (!launcher_model_disc_installs_ready(m)) return false;
     if (!m->profile || m->profile->verify.mode != 1)
         return true; /* non-disc titles: no TOC gate */
     if (!m->rom_present) return false;
@@ -3133,15 +3151,17 @@ enum {
     PREP_JOB_TOOLCHAIN = 2,
     PREP_JOB_PGO = 3,
     PREP_JOB_FMV_TIMING = 4,
-    PREP_JOB_BIOS = 5
+    PREP_JOB_BIOS = 5,
+    PREP_JOB_DISC_INSTALL = 6
 };
 
 typedef struct {
     LauncherModel* m;
-    char source[512];
-    char out_path[512];
+    char source[1024];
+    char out_path[1024];
     char err[256];
     char progress_msg[256];
+    int  index;         /* disc install row */
     char zip_path[512];
     float progress_pct; /* <0 indeterminate; else 0..1 */
     int  kind;          /* PREP_JOB_* */
@@ -3258,6 +3278,15 @@ static void* prep_thread_main(void* arg) {
         } else {
             safe_copy(j->err, sizeof(j->err), "No BIOS prepare callback.");
         }
+    } else if (j->kind == PREP_JOB_DISC_INSTALL) {
+        if (j->m && j->m->disc_install_run_cb) {
+            j->result = j->m->disc_install_run_cb(
+                            j->index, j->source, j->out_path, sizeof(j->out_path),
+                            j->err, sizeof(j->err),
+                            prep_progress_cb, j) ? 1 : 0;
+        } else {
+            safe_copy(j->err, sizeof(j->err), "No disc install callback.");
+        }
     } else if (j->kind == PREP_JOB_FMV_TIMING) {
         if (j->m && j->m->fmv_timing_optimize_with_progress_cb) {
             j->result = j->m->fmv_timing_optimize_with_progress_cb(
@@ -3303,6 +3332,74 @@ static void launcher_model_begin_rebuild_locked(LauncherModel* m) {
                   : "Building game…");
     if (!prep_spawn_thread(m))
         return;
+}
+
+void launcher_model_refresh_disc_installs(LauncherModel* m) {
+    if (!m) return;
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        RecompLauncherCDiscInstall* d = &m->disc_installs[i];
+        memset(d, 0, sizeof(*d));
+        if (!m->disc_install_get_cb(i, d)) continue;
+        if (!m->disc_install_source[i][0])
+            safe_copy(m->disc_install_source[i], sizeof(m->disc_install_source[i]), d->source);
+    }
+}
+
+bool launcher_model_disc_installs_ready(const LauncherModel* m) {
+    if (!m) return false;
+    for (int i = 0; i < m->num_disc_installs; ++i)
+        if (m->disc_installs[i].required &&
+            m->disc_installs[i].state != RECOMP_DISC_INSTALLED) return false;
+    return true;
+}
+
+bool launcher_model_can_start_disc_installs(const LauncherModel* m) {
+    if (!m || m->setup_preparing) return false;
+    for (int i = 0; i < m->num_disc_installs; ++i)
+        if (m->disc_installs[i].state != RECOMP_DISC_INSTALLED &&
+            m->disc_install_source[i][0]) return true;
+    return false;
+}
+
+void launcher_model_set_disc_install_source(LauncherModel* m, int index, const char* path) {
+    if (!m || index < 0 || index >= m->num_disc_installs || !path) return;
+    safe_copy(m->disc_install_source[index], sizeof(m->disc_install_source[index]), path);
+    m->disc_install_error[index][0] = '\0';
+}
+
+/* Start the next queued disc; returns 0 when none is left. */
+static int lm_begin_next_disc_install(LauncherModel* m) {
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        if (!m->disc_install_queued[i]) continue;
+        m->disc_install_queued[i] = false;
+        memset(&g_prep_job, 0, sizeof(g_prep_job));
+        g_prep_job.m = m;
+        g_prep_job.kind = PREP_JOB_DISC_INSTALL;
+        g_prep_job.index = i;
+        safe_copy(g_prep_job.source, sizeof(g_prep_job.source), m->disc_install_source[i]);
+        m->setup_preparing = true;
+        m->setup_prepare_pulse = 0.0f;
+        m->setup_prepare_fraction = 0.0f;
+        m->setup_error[0] = '\0';
+        snprintf(m->setup_progress_title, sizeof(m->setup_progress_title),
+                 "Installing %s", m->disc_installs[i].name);
+        safe_copy(m->setup_status, sizeof(m->setup_status), "Opening the selected file");
+        if (!prep_spawn_thread(m))
+            safe_copy(m->disc_install_error[i], sizeof(m->disc_install_error[i]),
+                      m->setup_error);
+        return 1;
+    }
+    return 0;
+}
+
+void launcher_model_start_disc_installs(LauncherModel* m) {
+    if (!launcher_model_can_start_disc_installs(m)) return;
+    for (int i = 0; i < m->num_disc_installs; ++i) {
+        m->disc_install_error[i][0] = '\0';
+        m->disc_install_queued[i] =
+            m->disc_installs[i].state != RECOMP_DISC_INSTALLED && m->disc_install_source[i][0];
+    }
+    lm_begin_next_disc_install(m);
 }
 
 void launcher_model_begin_bios_prepare(LauncherModel* m) {
@@ -3536,7 +3633,8 @@ void launcher_model_poll_prepare_disc(LauncherModel* m) {
     }
     const int done = g_prep_job.done && g_prep_job.m == m;
     const int kind = g_prep_job.kind;
-    char out_path[512];
+    const int index = g_prep_job.index;
+    char out_path[1024];
     char err[256];
     int result = 0;
     if (done) {
@@ -3566,6 +3664,27 @@ void launcher_model_poll_prepare_disc(LauncherModel* m) {
             safe_copy(m->setup_error, sizeof(m->setup_error),
                       err[0] ? err : "Toolchain install failed.");
         }
+        return;
+    }
+
+    if (kind == PREP_JOB_DISC_INSTALL) {
+        m->setup_progress_title[0] = '\0';
+        m->setup_status[0] = '\0';
+        if (!result)
+            safe_copy(m->disc_install_error[index], sizeof(m->disc_install_error[index]),
+                      err[0] ? err : "It could not be installed.");
+        launcher_model_refresh_disc_installs(m);
+        /* Nothing to remember: the host finds an installed disc by itself. */
+        if (result && m->disc_installs[index].boot && out_path[0])
+            launcher_model_set_rom(m, out_path);
+        if (result && m->disc_installs[index].bios && out_path[0])
+            launcher_model_set_bios_path(m, out_path);
+        if (lm_begin_next_disc_install(m)) return;
+        /* Everything asked for is in place: nothing left to show. */
+        bool pending = false;
+        for (int i = 0; i < m->num_disc_installs; ++i)
+            pending |= m->disc_installs[i].state != RECOMP_DISC_INSTALLED;
+        if (!pending) m->disc_install_open = false;
         return;
     }
 

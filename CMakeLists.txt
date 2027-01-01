@@ -386,6 +386,19 @@ if(BUILD_TESTING)
         NAME recomp-ui-launcher-setup-confirm
         COMMAND $<TARGET_FILE:recomp-ui-launcher-setup-confirm-test>
                 "${CMAKE_CURRENT_BINARY_DIR}/setup-confirm-test")
+
+    add_executable(recomp-ui-launcher-disc-install-test
+        tests/launcher_disc_install_test.c
+        src/common/crc32.c
+        src/common/sha1.c
+        src/common/sha256.c
+        src/common/ips_patch.c
+        src/consoles/psx/memcard_format.c)
+    target_include_directories(recomp-ui-launcher-disc-install-test PRIVATE
+        src src/common src/consoles/psx)
+    target_link_libraries(recomp-ui-launcher-disc-install-test PRIVATE ${RUI_SDL_TARGET})
+    add_test(NAME recomp-ui-launcher-disc-install
+        COMMAND recomp-ui-launcher-disc-install-test)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/setup-confirm-test")
 
     # Per-seat pad_mode resolution: a locked mode (game.toml lock_mode) must
