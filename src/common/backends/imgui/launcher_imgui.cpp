@@ -14949,11 +14949,15 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
         asset("assets/fonts/OpenMoji-black-glyf.ttf");
     float applied_scale = 0.0f;
     launcher_debug_init();
-    /* The ignore/block list, from beside the executable. Loaded once here
+    /* The ignore/block list, from the folder of the host's config.ini, or from
+     * beside the executable when the host names none. Loaded once here
      * rather than lazily on the netplay page: the file is the authority for
      * whether a chat line is drawn, and a page that renders before the first
      * load would show a line the player has already asked never to see. */
-    recomp_moderation_load(asset("").c_str());
+    std::string moderation_dir = normalized_path(g_launcher_config_path);
+    const size_t dir_end = moderation_dir.rfind('/');
+    moderation_dir = dir_end == std::string::npos ? asset("") : moderation_dir.substr(0, dir_end);
+    recomp_moderation_load(moderation_dir.c_str());
 
     long smoke_frames = 0, frame = 0;
     if (const char* sf = SDL_getenv("LNG_SMOKE_FRAMES")) smoke_frames = SDL_atoi(sf);
